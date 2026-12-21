@@ -1,16 +1,18 @@
-
 import re
-import random
-import string
 import dns.resolver
+import smtplib
+import socket
+import uuid
 from fastapi import FastAPI
 from pydantic import BaseModel
 
-app = FastAPI(title="Alderix Email Verification API")
+app = FastAPI(title="Alderix Email Verifier")
 
 DISPOSABLE = {
-    "mailinator.com", "tempmail.com",
-    "guerrillamail.com", "10minutemail.com"
+    "mailinator.com",
+    "tempmail.com",
+    "guerrillamail.com",
+    "10minutemail.com"
 }
 
 ROLE_PREFIXES = {
@@ -20,6 +22,25 @@ ROLE_PREFIXES = {
 
 class EmailRequest(BaseModel):
     email: str
+
+def check_mailbox(email, mx_records):
+    for mx in mx_records:
+        try:
+            server = smtplib.SMTP(timeout=8)
+            server.connect(mx, 25)
+            server.ehlo()
+            server.mail("verify@alderix.com")
+            code, response = server.rcpt(email)
+            server.quit()
+
+            if code == 250 or code == 251:
+                return "accepted"
+            if code in (550, 551, 553):
+                return "rejected"
+        except Exception:
+            continue
+
+    return "unknown"
 
 @app.post("/verify")
 def verify(data: EmailRequest):
@@ -40,21 +61,32 @@ def verify(data: EmailRequest):
 
     try:
         answers = dns.resolver.resolve(domain, "MX")
-        mx_records = [str(x.exchange).rstrip(".") for x in answers]
+        mx_records = [
+            str(record.exchange).rstrip(".")
+            for record in answers
+        ]
     except Exception:
         return {"email": email, "status": "invalid",
                 "reason": "No working MX records"}
 
     role_based = local.split("+")[0] in ROLE_PREFIXES
+    mailbox = check_mailbox(email, mx_records)
+
+    if mailbox == "accepted":
+        status = "accepted"
+    elif mailbox == "rejected":
+        status = "invalid"
+    else:
+        status = "unknown"
 
     return {
         "email": email,
-        "status": "unknown",
+        "status": status,
         "domain_valid": True,
-        "mx_records": mx_records,
+        "mailbox_check": mailbox,
         "role_based": role_based,
-        "mailbox_verified": False,
-        "reason": "Mailbox verification not yet performed"
+        "mx_records": mx_records,
+        "mailbox_verified": mailbox == "accepted"
     }
 
 @app.get("/")
