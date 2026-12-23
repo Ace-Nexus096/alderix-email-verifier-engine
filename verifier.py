@@ -1,10 +1,12 @@
 import re
 import dns.resolver
 import smtplib
-import socket
-import uuid
+import logging
 from fastapi import FastAPI
 from pydantic import BaseModel
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("alderix")
 
 app = FastAPI(title="Alderix Email Verifier")
 
@@ -25,20 +27,32 @@ class EmailRequest(BaseModel):
 
 def check_mailbox(email, mx_records):
     for mx in mx_records:
+        server = None
         try:
             server = smtplib.SMTP(timeout=8)
             server.connect(mx, 25)
             server.ehlo()
-            server.mail("verify@alderix.com")
+            server.mail("verify@example.com")
             code, response = server.rcpt(email)
-            server.quit()
 
-            if code == 250 or code == 251:
+            logger.info("SMTP check returned code %s", code)
+
+            if code in (250, 251):
                 return "accepted"
             if code in (550, 551, 553):
                 return "rejected"
-        except Exception:
-            continue
+
+        except Exception as error:
+            logger.warning(
+                "SMTP check failed (%s): %s",
+                type(error).__name__, error
+            )
+        finally:
+            if server:
+                try:
+                    server.quit()
+                except Exception:
+                    pass
 
     return "unknown"
 
@@ -50,14 +64,20 @@ def verify(data: EmailRequest):
         r"[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}",
         email
     ):
-        return {"email": email, "status": "invalid",
-                "reason": "Invalid email format"}
+        return {
+            "email": email,
+            "status": "invalid",
+            "reason": "Invalid email format"
+        }
 
     local, domain = email.rsplit("@", 1)
 
     if domain in DISPOSABLE:
-        return {"email": email, "status": "risky",
-                "reason": "Disposable email"}
+        return {
+            "email": email,
+            "status": "risky",
+            "reason": "Disposable email"
+        }
 
     try:
         answers = dns.resolver.resolve(domain, "MX")
@@ -65,9 +85,13 @@ def verify(data: EmailRequest):
             str(record.exchange).rstrip(".")
             for record in answers
         ]
-    except Exception:
-        return {"email": email, "status": "invalid",
-                "reason": "No working MX records"}
+    except Exception as error:
+        logger.warning("MX lookup failed: %s", error)
+        return {
+            "email": email,
+            "status": "invalid",
+            "reason": "No working MX records"
+        }
 
     role_based = local.split("+")[0] in ROLE_PREFIXES
     mailbox = check_mailbox(email, mx_records)
@@ -91,4 +115,7 @@ def verify(data: EmailRequest):
 
 @app.get("/")
 def home():
-    return {"service": "Alderix Email Verifier", "status": "online"}
+    return {
+        "service": "Alderix Email Verifier",
+        "status": "online"
+    }
